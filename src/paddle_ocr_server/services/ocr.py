@@ -1,10 +1,10 @@
+import time
+import cv2
 from paddleocr import PaddleOCR
 
 from .cache import cache
 
-PPOCRV6_LANGUAGES = {
-    "ch",
-    "chinese_cht",
+PPOCRV6_SMALL_LANGUAGES = {
     "en",
     "japan",
     "af",
@@ -56,14 +56,24 @@ PPOCRV6_LANGUAGES = {
     "german",
 }
 
+PPOCRV6_DEFAULT_LANGUAGES = {
+    "ch",
+    "chinese_cht",
+}
+
 LANGUAGE_TO_ENGINE = {
-    **dict.fromkeys(PPOCRV6_LANGUAGES, "ppocrv6"),
+    **dict.fromkeys(PPOCRV6_SMALL_LANGUAGES, "ppocrv6_small"),
+    **dict.fromkeys(PPOCRV6_DEFAULT_LANGUAGES, "ppocrv6_default"),
     "korean": "korean",
     "el": "greek",
 }
 
 ENGINE_CONFIGS = {
-    "ppocrv6": {},
+    "ppocrv6_small": {
+        "text_detection_model_name": "PP-OCRv6_small_det",
+        "text_recognition_model_name": "PP-OCRv6_small_rec",
+    },
+    "ppocrv6_default": {},
     "korean": {"lang": "korean"},
     "greek": {"lang": "el"},
 }
@@ -78,7 +88,11 @@ def get_engine(language):
         raise ValueError(f"Unsupported language: {language}")
 
     if engine_name not in _engines:
-        _engines[engine_name] = PaddleOCR(**ENGINE_CONFIGS[engine_name])
+        _engines[engine_name] = PaddleOCR(
+            text_det_unclip_ratio=2.5,
+            engine="onnxruntime",
+            **ENGINE_CONFIGS[engine_name],
+        )
 
     return engine_name, _engines[engine_name]
 
@@ -92,7 +106,38 @@ def predict(image, image_bytes, language="japan"):
     if cached_result is not None:
         return cached_result
 
-    results = [result.json for result in engine.predict(image)]
+    padding = 32
+
+    start = time.perf_counter()
+
+    padded_image = cv2.copyMakeBorder(
+        image,
+        0,
+        0,
+        padding,
+        padding,
+        cv2.BORDER_CONSTANT,
+        value=(255, 255, 255),
+    )
+
+    padding_time = time.perf_counter() - start
+
+    start = time.perf_counter()
+
+    raw_results = engine.predict(padded_image)
+
+    ocr_time = time.perf_counter() - start
+
+    print(f"Image padding: {padding_time * 1000:.2f} ms")
+    print(f"OCR inference: {ocr_time * 1000:.2f} ms")
+
+    for result in raw_results:
+        print("POLYS:", result.json["res"]["dt_polys"])
+        print("DET PARAMS:", result.json["res"]["text_det_params"])
+        print("TEXT:", result.json["res"]["rec_texts"])
+        print("BOXES:", result.json["res"]["rec_boxes"])
+
+    results = [result.json for result in raw_results]
 
     cache.set(cache_key, results)
 
